@@ -1,4 +1,4 @@
-# n8n Job Watcher — Daily ATS Digest
+# n8n Job Radar
 
 A daily n8n workflow that watches the public job boards of companies you care about, notices **only the listings that are new since yesterday**, has Claude score them against *your* profile, and emails you a ranked digest every morning.
 

@@ -1,0 +1,242 @@
+{
+  "name": "Job Watcher — Daily ATS Digest",
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Dubai",
+    "saveDataErrorExecution": "all"
+  },
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "triggerAtHour": 6, "triggerAtMinute": 30 }]
+        }
+      },
+      "id": "b8847c27-b703-4428-8100-a8a46b143338",
+      "name": "Daily 06:30 Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [-624, 304]
+    },
+    {
+      "parameters": {
+        "jsCode": "// EDIT ME: the companies you want to watch.\n// ats: 'greenhouse' | 'ashby' | 'workable' — slug is the company's board slug in that ATS.\nconst ROSTER = [\n  { company: 'Anthropic', ats: 'greenhouse', slug: 'anthropic' },\n  { company: 'OpenAI', ats: 'ashby', slug: 'openai' },\n  { company: 'ElevenLabs', ats: 'ashby', slug: 'elevenlabs' },\n  { company: 'Cursor', ats: 'ashby', slug: 'cursor' },\n  { company: 'Cognition', ats: 'ashby', slug: 'cognition' },\n  { company: 'Lovable', ats: 'ashby', slug: 'lovable' }\n];\nconst urlFor = (r) => {\n  if (r.ats === 'greenhouse') return 'https://boards-api.greenhouse.io/v1/boards/' + r.slug + '/jobs';\n  if (r.ats === 'ashby') return 'https://api.ashbyhq.com/posting-api/job-board/' + r.slug;\n  return 'https://apply.workable.com/api/v1/widget/accounts/' + r.slug + '?details=false';\n};\nreturn ROSTER.map(r => ({ json: { company: r.company, ats: r.ats, slug: r.slug, url: urlFor(r) } }));"
+      },
+      "id": "a043f353-30e7-4dd1-b5e2-70e04c75be6f",
+      "name": "Company Roster",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-400, 304]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "options": {
+          "response": { "response": { "responseFormat": "json" } },
+          "timeout": 20000
+        }
+      },
+      "id": "f3f95874-972b-42e1-8b51-ca19bfe50370",
+      "name": "Fetch ATS Board",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [-176, 304],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const warnings = [];\nconst items = $input.all();\nfor (let i = 0; i < items.length; i++) {\n  let company = 'Unknown board';\n  try { company = $('Company Roster').itemMatching(i).json.company; } catch (e) {}\n  const j = items[i].json || {};\n  const msg = (j.error && (j.error.message || j.error.description)) || j.message || 'fetch failed';\n  warnings.push(company + ': ' + String(msg).slice(0, 160));\n}\nif (warnings.length === 0) return [];\nreturn [{ json: { watcherWarnings: warnings } }];"
+      },
+      "id": "17183727-5e84-4684-9c13-cf5c3997dd3c",
+      "name": "Collect Fetch Failures",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-176, 528]
+    },
+    {
+      "parameters": {},
+      "id": "8473512f-d291-45f0-bf17-a0a00ff1ca32",
+      "name": "Combine Score + Warnings",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [1184, 512]
+    },
+    {
+      "parameters": {
+        "jsCode": "const out = [];\nconst items = $input.all();\nfor (let i = 0; i < items.length; i++) {\n  const body = items[i].json || {};\n  let roster = { company: 'Unknown', ats: 'unknown', slug: 'unknown' };\n  try { roster = $('Company Roster').itemMatching(i).json; } catch (e) {}\n  const jobs = Array.isArray(body.jobs) ? body.jobs : [];\n  for (const job of jobs) {\n    let id; let title = job.title; let location = ''; let url = '';\n    if (roster.ats === 'greenhouse') {\n      id = job.id;\n      location = (job.location && job.location.name) || '';\n      url = job.absolute_url || '';\n    } else if (roster.ats === 'ashby') {\n      if (job.isListed === false) continue;\n      id = job.id;\n      location = job.location || '';\n      url = job.jobUrl || job.applyUrl || '';\n    } else {\n      id = job.shortcode || job.id;\n      location = [job.city, job.country].filter(Boolean).join(', ') || (job.telecommuting ? 'Remote' : '');\n      url = job.url || ('https://apply.workable.com/' + roster.slug + '/j/' + id + '/');\n    }\n    if (id === undefined || id === null || !title) continue;\n    out.push({ json: {\n      key: roster.ats + ':' + roster.slug + ':' + id,\n      company: roster.company,\n      title: String(title),\n      location: String(location || ''),\n      url: String(url || '')\n    } });\n  }\n}\nreturn out;"
+      },
+      "id": "08d4c0a4-892c-4811-bd8d-63fb7b3a3f6a",
+      "name": "Normalize Listings",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [48, 304]
+    },
+    {
+      "parameters": {
+        "operation": "rowNotExists",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "",
+          "cachedResultName": "seen_jobs"
+        },
+        "filters": {
+          "conditions": [{ "keyName": "key", "keyValue": "={{ $json.key }}" }]
+        }
+      },
+      "id": "1d237a1c-9ef0-43ac-97cd-53de7490a74f",
+      "name": "Find New Roles",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [272, 304]
+    },
+    {
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "",
+          "cachedResultName": "seen_jobs"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "key": "={{ $json.key }}",
+            "company": "={{ $json.company }}",
+            "title": "={{ $json.title }}",
+            "url": "={{ $json.url }}",
+            "first_seen": "={{ $now.toISO() }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            { "id": "key", "displayName": "key", "required": false, "defaultMatch": false, "display": true, "type": "string", "readOnly": false, "removed": false },
+            { "id": "company", "displayName": "company", "required": false, "defaultMatch": false, "display": true, "type": "string", "readOnly": false, "removed": false },
+            { "id": "title", "displayName": "title", "required": false, "defaultMatch": false, "display": true, "type": "string", "readOnly": false, "removed": false },
+            { "id": "url", "displayName": "url", "required": false, "defaultMatch": false, "display": true, "type": "string", "readOnly": false, "removed": false },
+            { "id": "first_seen", "displayName": "first_seen", "required": false, "defaultMatch": false, "display": true, "type": "string", "readOnly": false, "removed": false }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "886b5a8f-fe76-4194-836a-c4fc7ccaf556",
+      "name": "Record Seen Roles",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [480, 304]
+    },
+    {
+      "parameters": {
+        "jsCode": "let newRoles = [];\ntry { newRoles = $('Find New Roles').all().map(i => i.json); } catch (e) { newRoles = []; }\nif (newRoles.length === 0) return [];\n// First run seeds the table with every existing listing — skip scoring that flood.\nif (newRoles.length > 100) {\n  return [];\n}\nreturn [{ json: {\n  count: newRoles.length,\n  jobs: newRoles.map(j => ({ key: j.key, company: j.company, title: j.title, location: j.location, url: j.url }))\n} }];"
+      },
+      "id": "cb04befa-e7ef-4d29-8cda-f7272fabb0b2",
+      "name": "Build Scoring Batch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [704, 304]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "claude-sonnet-5",
+          "cachedResultName": "claude-sonnet-5"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "=Score these job listings against the candidate profile. Respond with ONLY the JSON array.\n\nListings:\n{{ JSON.stringify($json.jobs) }}"
+            }
+          ]
+        },
+        "options": {
+          "system": "You score job listings for one specific candidate. Respond with ONLY a JSON array, no prose, no markdown fences.\n\nCandidate: <DESCRIBE YOURSELF — experience, current role, what you ship, work rights / visas>\n\nTarget roles, tier 1: <YOUR PRIMARY TARGET ROLES>. Tier 2: <YOUR SECONDARY TARGET ROLES>. <ANY ROLES TO ALWAYS EXCLUDE>.\n\nLocations that qualify: <CITIES / COUNTRIES / REMOTE RULES THAT WORK FOR YOU>. Exclude any role whose location cannot work for you. Judge location from the listing location string; if a role is multi-location including a qualifying one, it qualifies.\n\nFor each input listing return an object: {\"key\": \"<the listing key, copied exactly>\", \"include\": true|false, \"tier\": 1|2, \"score\": 0-10, \"reasons\": [\"...\", \"...\"]}. Give 2 or 3 short, specific reasons tied to the title, company, and location. Score honestly; do not inflate. Set include true only for score 6 or higher. Return one object per input listing, in one JSON array.",
+          "maxTokens": 8000
+        }
+      },
+      "id": "023f20c1-c075-46d5-8ed3-c4bdb2ac103f",
+      "name": "Score With Claude",
+      "type": "@n8n/n8n-nodes-langchain.anthropic",
+      "typeVersion": 1,
+      "position": [928, 304],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst inputs = $input.all().map(i => i.json);\nlet warnings = [];\nlet claudeItem = null;\nfor (const j of inputs) {\n  if (Array.isArray(j.watcherWarnings)) warnings = warnings.concat(j.watcherWarnings);\n  else claudeItem = j;\n}\nlet jobs = [];\ntry { jobs = $('Build Scoring Batch').first().json.jobs || []; } catch (e) { jobs = []; }\nconst byKey = {};\nfor (const j of jobs) byKey[j.key] = j;\n\nlet verdicts = null;\nlet scoringFailed = false;\nif (claudeItem) {\n  let text = null;\n  if (typeof claudeItem.merged === 'string') text = claudeItem.merged;\n  else if (Array.isArray(claudeItem.content)) text = claudeItem.content.map(c => c.text || '').join('\\n');\n  else if (typeof claudeItem.text === 'string') text = claudeItem.text;\n  else if (claudeItem.message && Array.isArray(claudeItem.message.content)) text = claudeItem.message.content.map(c => c.text || '').join('\\n');\n  if (text) {\n    const m = text.match(/\\[[\\s\\S]*\\]/);\n    if (m) { try { verdicts = JSON.parse(m[0]); } catch (e) { verdicts = null; } }\n  }\n  if (!verdicts) scoringFailed = jobs.length > 0;\n}\n\nconst matches = [];\nif (Array.isArray(verdicts)) {\n  for (const v of verdicts) {\n    if (!v || v.include !== true) continue;\n    const job = byKey[v.key];\n    if (!job) continue;\n    matches.push({\n      company: job.company, title: job.title, location: job.location, url: job.url,\n      tier: v.tier === 2 ? 2 : 1,\n      score: Number(v.score) || 0,\n      reasons: Array.isArray(v.reasons) ? v.reasons.slice(0, 3) : []\n    });\n  }\n  matches.sort((a, b) => (a.tier - b.tier) || (b.score - a.score));\n}\n\nif (matches.length === 0 && warnings.length === 0 && !scoringFailed) return [];\n\nconst renderRole = (m) => '<div style=\"margin:0 0 14px 0;\">' +\n  '<div style=\"font-size:15px;\"><strong>' + m.score + '/10</strong> &middot; <strong>' + esc(m.company) + '</strong> &middot; <a href=\"' + esc(m.url) + '\">' + esc(m.title) + '</a></div>' +\n  '<div style=\"color:#555;font-size:13px;\">' + esc(m.location) + '</div>' +\n  '<ul style=\"margin:4px 0 0 18px;padding:0;color:#333;font-size:13px;\">' + m.reasons.map(r => '<li>' + esc(r) + '</li>').join('') + '</ul>' +\n  '</div>';\n\nconst tier1 = matches.filter(m => m.tier === 1);\nconst tier2 = matches.filter(m => m.tier === 2);\nlet html = '<div style=\"font-family:Segoe UI,Arial,sans-serif;max-width:640px;\">';\nhtml += '<h2 style=\"margin:0 0 4px 0;\">Job watcher digest</h2>';\nhtml += '<div style=\"color:#777;font-size:13px;margin-bottom:16px;\">' + jobs.length + ' new listing(s) across watched boards</div>';\nif (tier1.length) { html += '<h3 style=\"margin:12px 0 8px 0;\">Tier 1 targets</h3>' + tier1.map(renderRole).join(''); }\nif (tier2.length) { html += '<h3 style=\"margin:12px 0 8px 0;\">Tier 2</h3>' + tier2.map(renderRole).join(''); }\nif (!matches.length && jobs.length && !scoringFailed) { html += '<p>New listings appeared, but none matched the target profile today.</p>'; }\nif (scoringFailed) {\n  html += '<h3 style=\"margin:12px 0 8px 0;\">Scoring unavailable, raw new listings</h3>';\n  html += '<ul style=\"font-size:13px;\">' + jobs.map(j => '<li><strong>' + esc(j.company) + '</strong>: <a href=\"' + esc(j.url) + '\">' + esc(j.title) + '</a> (' + esc(j.location) + ')</li>').join('') + '</ul>';\n}\nif (warnings.length) {\n  html += '<h3 style=\"margin:16px 0 8px 0;color:#a33;\">Board warnings</h3>';\n  html += '<ul style=\"font-size:13px;color:#a33;\">' + warnings.map(w => '<li>' + esc(w) + '</li>').join('') + '</ul>';\n}\nhtml += '<div style=\"color:#aaa;font-size:12px;margin-top:20px;\">Sent by the n8n job watcher. State lives in the seen_jobs data table.</div></div>';\n\nlet subject;\nif (matches.length) subject = 'Job watcher: ' + matches.length + ' new match' + (matches.length === 1 ? '' : 'es');\nelse if (scoringFailed) subject = 'Job watcher: ' + jobs.length + ' new listings (scoring failed)';\nelse if (!jobs.length) subject = 'Job watcher: board warnings';\nelse subject = 'Job watcher: no matches among ' + jobs.length + ' new listings';\n\nif (!matches.length && !scoringFailed && !warnings.length) return [];\nreturn [{ json: { subject: subject, html: html, matchCount: matches.length } }];"
+      },
+      "id": "7e13a0b3-6038-415a-ad44-873c614397cf",
+      "name": "Render Digest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1424, 512]
+    },
+    {
+      "parameters": {
+        "toRecipients": "you@example.com",
+        "subject": "={{ $json.subject }}",
+        "bodyContent": "={{ $json.html }}",
+        "additionalFields": { "bodyContentType": "html" }
+      },
+      "id": "648d3fa9-283a-4150-b5ea-e575ec9e5194",
+      "name": "Send Morning Digest",
+      "type": "n8n-nodes-base.microsoftOutlook",
+      "typeVersion": 2,
+      "position": [1632, 512]
+    },
+    {
+      "parameters": {
+        "content": "## 1. Fetch\nOne roster item per company. HTTP node hits each public ATS JSON board. Failures take the error output into the warnings path instead of killing the run.",
+        "color": 4
+      },
+      "id": "ea17115a-6db3-471e-b9ef-db1d7a082da4",
+      "name": "Sticky Note c5170eed",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [-304, 64]
+    },
+    {
+      "parameters": {
+        "content": "## 2. Diff\nrowNotExists keeps only listings whose key is missing from the seen_jobs data table, then they are recorded so tomorrow they are not new. First run seeds silently (batch cap skips scoring).",
+        "color": 5
+      },
+      "id": "df0c620a-518c-4917-ad1d-144c6b490f24",
+      "name": "Sticky Note 18edeb6a",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [304, 64]
+    },
+    {
+      "parameters": {
+        "content": "## 3. Score + email\nOne Claude call scores all new roles against the target profile. Digest renders tier 1 / tier 2 matches plus any board warnings. Zero items = no email.",
+        "color": 6
+      },
+      "id": "488e966f-0bae-4e03-b11b-d00508718573",
+      "name": "Sticky Note f6c63e89",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [912, 48]
+    }
+  ],
+  "connections": {
+    "Daily 06:30 Trigger": { "main": [[{ "node": "Company Roster", "type": "main", "index": 0 }]] },
+    "Company Roster": { "main": [[{ "node": "Fetch ATS Board", "type": "main", "index": 0 }]] },
+    "Fetch ATS Board": {
+      "main": [
+        [{ "node": "Normalize Listings", "type": "main", "index": 0 }],
+        [{ "node": "Collect Fetch Failures", "type": "main", "index": 0 }]
+      ]
+    },
+    "Collect Fetch Failures": { "main": [[{ "node": "Combine Score + Warnings", "type": "main", "index": 1 }]] },
+    "Combine Score + Warnings": { "main": [[{ "node": "Render Digest", "type": "main", "index": 0 }]] },
+    "Normalize Listings": { "main": [[{ "node": "Find New Roles", "type": "main", "index": 0 }]] },
+    "Find New Roles": { "main": [[{ "node": "Record Seen Roles", "type": "main", "index": 0 }]] },
+    "Record Seen Roles": { "main": [[{ "node": "Build Scoring Batch", "type": "main", "index": 0 }]] },
+    "Build Scoring Batch": { "main": [[{ "node": "Score With Claude", "type": "main", "index": 0 }]] },
+    "Score With Claude": { "main": [[{ "node": "Combine Score + Warnings", "type": "main", "index": 0 }]] },
+    "Render Digest": { "main": [[{ "node": "Send Morning Digest", "type": "main", "index": 0 }]] }
+  },
+  "pinData": {}
+}
